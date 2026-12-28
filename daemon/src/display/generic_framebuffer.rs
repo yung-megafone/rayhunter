@@ -183,6 +183,8 @@ pub fn update_ui(
 
     let colorblind_mode = config.colorblind_mode;
     let mut display_style = display_style_from_state(DisplayState::Recording, colorblind_mode);
+    // Track the latest state so the status bar height can scale with severity.
+    let mut current_state = DisplayState::Recording;
 
     task_tracker.spawn(async move {
         // this feels wrong, is there a more rusty way to do this?
@@ -210,6 +212,7 @@ pub fn update_ui(
             match ui_update_rx.try_recv() {
                 Ok(state) => {
                     display_style = display_style_from_state(state, colorblind_mode);
+                    current_state = state;
                 }
                 Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {}
                 Err(e) => error!("error receiving framebuffer update message: {e}"),
@@ -229,8 +232,25 @@ pub fn update_ui(
                     fb.draw_line(Color::Pink, 50).await;
                     fb.draw_line(Color::Cyan, 25).await;
                 }
-                // UiLevel::Subtle (1) and anything else: just the status bar line
-                _ => {}
+                // UiLevel::Subtle (1) and anything else: status bar line that
+                // grows with severity — thin while clean, progressively filling
+                // the screen as warnings escalate.
+                _ => {
+                    let full = fb.dimensions().height;
+                    status_bar_height = match current_state {
+                        DisplayState::WarningDetected {
+                            event_type: EventType::Low,
+                        } => (full / 4).max(2),
+                        DisplayState::WarningDetected {
+                            event_type: EventType::Medium,
+                        } => (full / 2).max(2),
+                        DisplayState::WarningDetected {
+                            event_type: EventType::High,
+                        } => full,
+                        // Recording, Paused, or Informational: thin line.
+                        _ => 2,
+                    };
+                }
             };
             let (color, pattern) = display_style;
             fb.draw_patterned_line(color, status_bar_height, pattern)
