@@ -11,6 +11,7 @@ mod key_input;
 mod notifications;
 mod pcap;
 mod qmdl_store;
+mod radio_activity;
 mod server;
 mod stats;
 mod update;

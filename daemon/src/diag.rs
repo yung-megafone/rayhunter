@@ -339,6 +339,7 @@ impl DiagTask {
             debug!("skipping non-userspace diag messages...");
             return;
         }
+        crate::radio_activity::record(&container);
         // keep track of how many bytes were written to the QMDL file so we can read
         // a valid block of data from it in the HTTP server
         if let DiagState::Recording {

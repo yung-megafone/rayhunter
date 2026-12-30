@@ -26,6 +26,7 @@ use crate::battery::{BatteryState, get_battery_status_from};
 use crate::config;
 use crate::display::DisplayState;
 use crate::display::generic_framebuffer::{Dimensions, display_style_from_state};
+use crate::radio_activity;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(10);
 const LOW_BATTERY_LEVEL: u8 = 10;
@@ -37,6 +38,8 @@ const HEADER_HEIGHT: u32 = 24;
 pub struct InfoStatus {
     pub battery: Option<BatteryState>,
     pub network: Option<NetworkStatus>,
+    /// The technology of the cell the modem is receiving, whether or not it's registered there
+    pub listening_to: Option<Rat>,
 }
 
 /// Poll battery and connection status for as long as the returned sender's value is true. The
@@ -62,7 +65,10 @@ pub fn run_status_poller(
                         .await
                         .inspect_err(|e| debug!("failed to read battery status: {e}"))
                         .ok();
-                    status_tx.send_modify(|status| status.battery = battery);
+                    status_tx.send_modify(|status| {
+                        status.battery = battery;
+                        status.listening_to = radio_activity::listening_to();
+                    });
                     let network = sim::network_status(&device)
                         .await
                         .inspect_err(|e| debug!("failed to read network status: {e}"))
@@ -128,20 +134,24 @@ fn header_text(state: DisplayState) -> &'static str {
     }
 }
 
-fn network_text(network: Option<NetworkStatus>) -> (&'static str, &'static str) {
-    match network {
-        Some(NetworkStatus::Registered(rat)) => {
-            let rat = match rat {
-                Rat::Gsm => "2G",
-                Rat::Umts => "3G",
-                Rat::Lte => "LTE",
-                Rat::Other => "Cellular",
-            };
-            (rat, "Connected")
-        }
-        Some(NetworkStatus::Searching) => ("Searching", ""),
-        Some(NetworkStatus::NoService) => ("No Service", ""),
-        None => ("--", ""),
+fn rat_text(rat: Rat) -> &'static str {
+    match rat {
+        Rat::Gsm => "2G",
+        Rat::Umts => "3G",
+        Rat::Lte => "LTE",
+        Rat::Other => "Cellular",
+    }
+}
+
+/// With an inactive SIM the modem never registers, but it still listens to a cell, which is all
+/// that recording needs.
+fn network_text(status: &InfoStatus) -> (&'static str, &'static str) {
+    match (status.network, status.listening_to) {
+        (Some(NetworkStatus::Registered(rat)), _) => (rat_text(rat), "Connected"),
+        (_, Some(rat)) => (rat_text(rat), "Listening"),
+        (Some(NetworkStatus::Searching), None) => ("Searching", ""),
+        (Some(NetworkStatus::NoService), None) => ("No Signal", ""),
+        (None, None) => ("--", ""),
     }
 }
 
@@ -212,7 +222,7 @@ fn draw(
     Text::with_text_style(&level, Point::new(center, 68), body, centered).draw(canvas)?;
 
     // Connection
-    let (network, detail) = network_text(status.network);
+    let (network, detail) = network_text(status);
     Text::with_text_style(network, Point::new(center, 92), body, centered).draw(canvas)?;
     Text::with_text_style(detail, Point::new(center, 112), body, centered).draw(canvas)?;
     Ok(())
@@ -290,6 +300,14 @@ mod tests {
                 is_plugged_in,
             }),
             network: Some(network),
+            listening_to: None,
+        }
+    }
+
+    fn listening(level: u8, is_plugged_in: bool) -> InfoStatus {
+        InfoStatus {
+            listening_to: Some(Rat::Lte),
+            ..status(level, is_plugged_in, NetworkStatus::NoService)
         }
     }
 
@@ -325,6 +343,19 @@ mod tests {
     }
 
     #[test]
+    fn listening_does_not_require_registration() {
+        assert_eq!(network_text(&listening(50, false)), ("LTE", "Listening"));
+        let mut status = listening(50, false);
+        status.network = None;
+        assert_eq!(network_text(&status), ("LTE", "Listening"));
+        status.network = Some(NetworkStatus::Registered(Rat::Lte));
+        assert_eq!(network_text(&status), ("LTE", "Connected"));
+        status.network = Some(NetworkStatus::NoService);
+        status.listening_to = None;
+        assert_eq!(network_text(&status), ("No Signal", ""));
+    }
+
+    #[test]
     fn text_fits_inside_border() {
         for network in [
             NetworkStatus::Registered(Rat::Other),
@@ -349,10 +380,9 @@ mod tests {
         let medium = DisplayState::WarningDetected {
             event_type: EventType::Medium,
         };
-        let lte = NetworkStatus::Registered(Rat::Lte);
         let samples = [
-            (DisplayState::Recording, status(100, true, lte)),
-            (medium, status(50, false, NetworkStatus::Searching)),
+            (DisplayState::Recording, listening(100, true)),
+            (medium, listening(50, false)),
             (HIGH, status(10, false, NetworkStatus::NoService)),
             (DisplayState::Paused, InfoStatus::default()),
         ];
