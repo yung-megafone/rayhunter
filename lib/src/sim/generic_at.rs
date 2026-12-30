@@ -9,7 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_serial::SerialPortBuilderExt;
 
 use crate::plmn::{PACKED_BCD_LEN, decode_packed_bcd};
-use crate::sim::SimError;
+use crate::sim::{NetworkStatus, Rat, SimError};
 
 /// Required to open the port. Unverified whether SMD honours it at all.
 const BAUD_RATE: u32 = 115_200;
@@ -40,6 +40,49 @@ const TIMEOUT: Duration = Duration::from_secs(3);
 const READ_EF_HPLMNWACT: &str = "AT+CRSM=176,28514,0,0,10";
 
 const RECORD_LEN: usize = 5;
+
+/// Only one command may use the AT port at a time, or their responses would get mixed up.
+static PORT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub async fn get_network_status(port: &str) -> Result<NetworkStatus, SimError> {
+    let cereg = send_at_command(port, "AT+CEREG?").await?;
+    let cops = send_at_command(port, "AT+COPS?").await?;
+    parse_network_status(&cereg, &cops)
+}
+
+/// Combine `+CEREG: <n>,<stat>[,...]` (3GPP TS 27.007 §10.1.22, LTE registration) with
+/// `+COPS: <mode>[,<format>,<oper>[,<AcT>]]` (§7.3). The operator is only present while
+/// registered, which also covers 2G and 3G, where `+CEREG` reports no registration.
+fn parse_network_status(cereg: &str, cops: &str) -> Result<NetworkStatus, SimError> {
+    let stat = response_fields(cereg, "+CEREG:")?
+        .get(1)
+        .and_then(|f| f.parse::<u8>().ok())
+        .ok_or_else(|| SimError::AtCommandError(format!("couldn't parse {cereg:?}")))?;
+    // Operator names may contain commas, so take AcT from the end, after the closing quote.
+    let cops = response_fields(cops, "+COPS:")?;
+    let act = (cops.len() >= 4)
+        .then(|| cops.last().and_then(|f| f.parse::<u8>().ok()))
+        .flatten();
+
+    Ok(match (stat, act) {
+        (_, Some(0 | 1 | 3)) => NetworkStatus::Registered(Rat::Gsm),
+        (_, Some(2 | 4..=6)) => NetworkStatus::Registered(Rat::Umts),
+        (_, Some(7)) | (1 | 5, None) => NetworkStatus::Registered(Rat::Lte),
+        (_, Some(_)) => NetworkStatus::Registered(Rat::Other),
+        (2, None) => NetworkStatus::Searching,
+        _ => NetworkStatus::NoService,
+    })
+}
+
+fn response_fields<'a>(response: &'a str, prefix: &str) -> Result<Vec<&'a str>, SimError> {
+    response
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(prefix))
+        .map(|rest| rest.split(',').map(str::trim).collect())
+        .ok_or_else(|| {
+            SimError::AtCommandError(format!("no {prefix} line in response {response:?}"))
+        })
+}
 
 pub async fn get_home_plmn(port: &str) -> Result<BTreeSet<String>, SimError> {
     let response = send_at_command(port, READ_EF_HPLMNWACT).await?;
@@ -74,6 +117,7 @@ fn is_normal_ending(sw1: u8, sw2: u8) -> bool {
 /// and detects it instead:
 /// <https://github.com/osmocom/pysim/blob/25e43e1540144be9026a2733bc3a4271b8fa7d25/pySim/transport/modem_atcmd.py#L108-L124>
 async fn send_at_command(port: &str, command: &str) -> Result<String, SimError> {
+    let _guard = PORT_LOCK.lock().await;
     let at = async {
         let mut serial = tokio_serial::new(port, BAUD_RATE)
             .open_native_async()
@@ -197,6 +241,35 @@ mod tests {
 
     fn set(plmns: &[&str]) -> BTreeSet<String> {
         plmns.iter().map(|p| p.to_string()).collect()
+    }
+
+    #[test]
+    fn parses_network_status() {
+        let status = |cereg: &str, cops: &str| {
+            parse_network_status(
+                &format!("AT+CEREG?\r\n+CEREG: {cereg}\r\n\r\nOK\r\n"),
+                &format!("AT+COPS?\r\n+COPS: {cops}\r\n\r\nOK\r\n"),
+            )
+            .unwrap()
+        };
+        // Real response from an Orbic that isn't registered.
+        assert_eq!(status("0,0", "2"), NetworkStatus::NoService);
+        assert_eq!(status("0,2", "0"), NetworkStatus::Searching);
+        assert_eq!(status("0,3", "0"), NetworkStatus::NoService);
+        assert_eq!(
+            status("0,1", "0,0,\"Verizon\",7"),
+            NetworkStatus::Registered(Rat::Lte)
+        );
+        assert_eq!(status("0,5", "0"), NetworkStatus::Registered(Rat::Lte));
+        assert_eq!(
+            status("0,0", "0,0,\"Foo, Inc\",2"),
+            NetworkStatus::Registered(Rat::Umts)
+        );
+        assert_eq!(
+            status("0,0", "0,2,\"310260\",0"),
+            NetworkStatus::Registered(Rat::Gsm)
+        );
+        assert!(parse_network_status("\r\nERROR\r\n", "\r\nERROR\r\n").is_err());
     }
 
     #[test]
