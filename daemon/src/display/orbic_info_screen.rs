@@ -37,9 +37,12 @@ const TICK: Duration = Duration::from_millis(100);
 const REDRAW_INTERVAL: Duration = Duration::from_secs(1);
 /// How long the info screen stays on
 const SCREEN_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long the stock UI gets the screen after a long press
+/// How long the stock UI gets the screen after a long press, unless its screen turns off sooner
 const STOCK_UI_MIN: Duration = Duration::from_secs(30);
 const STOCK_UI_MAX: Duration = Duration::from_secs(120);
+/// The stock UI may turn the screen off as soon as it's resumed, since its own timeout has passed.
+/// That doesn't mean that the user is done with it.
+const STOCK_UI_RESUME_GRACE: Duration = Duration::from_secs(5);
 const LONG_PRESS: Duration = Duration::from_secs(1);
 /// The power button can send bursts of events for a single press
 const DEBOUNCE: Duration = Duration::from_millis(200);
@@ -50,7 +53,7 @@ const PANEL_WAKE_DELAY: Duration = Duration::from_millis(120);
 /// Ignore the backlight for this long after giving up the screen
 const RELEASE_GRACE: Duration = Duration::from_secs(2);
 /// Leave the stock UI alone while the device boots
-const MIN_UPTIME_SECS: f64 = 90.0;
+const MIN_UPTIME_SECS: f64 = 45.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Press {
@@ -66,7 +69,7 @@ enum Owner {
     /// The info screen is showing and the stock UI is paused.
     Info { until: Instant },
     /// The user asked for the stock UI.
-    Stock { since: Instant },
+    Stock { since: Instant, was_lit: bool },
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -93,7 +96,10 @@ impl Owner {
                 since,
                 was_lit: inputs.lit,
             },
-            Owner::Stock { .. } if inputs.key_held => self,
+            Owner::Stock { since, .. } if inputs.key_held => Owner::Stock {
+                since,
+                was_lit: inputs.lit,
+            },
 
             Owner::Idle { since, was_lit } => {
                 let turned_on =
@@ -108,20 +114,30 @@ impl Owner {
                 }
             }
             Owner::Info { until } => match inputs.press {
-                Some(Press::Long) => Owner::Stock { since: now },
+                Some(Press::Long) => Owner::Stock {
+                    since: now,
+                    was_lit: inputs.lit,
+                },
                 _ if inputs.new_warning => info,
                 Some(Press::Short) => idle,
                 None if now >= until => idle,
                 None => self,
             },
-            Owner::Stock { since } => {
+            Owner::Stock { since, was_lit } => {
                 let elapsed = now.duration_since(since);
+                let turned_off = was_lit && !inputs.lit && elapsed >= STOCK_UI_RESUME_GRACE;
                 if inputs.new_warning {
                     info
-                } else if elapsed >= STOCK_UI_MAX || (elapsed >= STOCK_UI_MIN && !inputs.lit) {
+                } else if turned_off
+                    || elapsed >= STOCK_UI_MAX
+                    || (elapsed >= STOCK_UI_MIN && !inputs.lit)
+                {
                     idle
                 } else {
-                    self
+                    Owner::Stock {
+                        since,
+                        was_lit: inputs.lit,
+                    }
                 }
             }
         }
@@ -418,6 +434,7 @@ pub fn update_ui(
                         // Too risky to pause the stock UI.
                         owner = Owner::Stock {
                             since: Instant::now(),
+                            was_lit: false,
                         };
                         continue;
                     }
@@ -532,7 +549,10 @@ mod tests {
             new_warning: true,
             press: None,
         };
-        let stock = Owner::Stock { since: t };
+        let stock = Owner::Stock {
+            since: t,
+            was_lit: false,
+        };
         for owner in [idle(t), stock] {
             let owner = owner.step(t + SEC * 5, held);
             assert!(!is_info(owner));
@@ -557,8 +577,15 @@ mod tests {
             ..lit
         };
         let stock = Owner::Info { until: t + SEC }.step(t, long);
-        assert_eq!(stock, Owner::Stock { since: t });
-        assert_eq!(stock.step(t + STOCK_UI_MIN - SEC, Inputs::default()), stock);
+        assert!(matches!(stock, Owner::Stock { .. }));
+        // Going dark right after resuming doesn't end its turn...
+        let dark = stock.step(t + SEC, Inputs::default());
+        assert!(matches!(dark, Owner::Stock { .. }));
+        let dark = dark.step(t + STOCK_UI_MIN - SEC, Inputs::default());
+        assert!(matches!(dark, Owner::Stock { .. }));
+        // ...but going dark later does.
+        let used = stock.step(t + STOCK_UI_RESUME_GRACE + SEC, Inputs::default());
+        assert!(matches!(used, Owner::Idle { .. }));
         assert_eq!(stock.step(t + STOCK_UI_MIN, lit), stock);
         let dark = stock.step(t + STOCK_UI_MIN, Inputs::default());
         assert!(matches!(dark, Owner::Idle { .. }));
