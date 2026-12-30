@@ -183,6 +183,7 @@
                         <option value={2}>Demo mode (orca gif)</option>
                         <option value={3}>EFF logo</option>
                         <option value={4}>High visibility (full screen color)</option>
+                        <option value={5}>Info screen (battery and connection)</option>
                     </select>
                 </FormField>
 

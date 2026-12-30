@@ -55,6 +55,7 @@ export interface Config {
     device: string;
     ui_level: number;
     colorblind_mode: boolean;
+    battery_level_path: string | null;
     key_input_mode: number;
     ntfy_url: string | null;
     enabled_notifications: enabled_notifications[];
