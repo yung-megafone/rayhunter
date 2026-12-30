@@ -4,7 +4,7 @@ use std::io::Cursor;
 use std::time::Duration;
 
 use crate::config::{self, UiLevel};
-use crate::display::DisplayState;
+use crate::display::{DisplayState, info_screen};
 use rayhunter::analysis::analyzer::EventType;
 
 use log::{error, info};
@@ -43,7 +43,7 @@ pub enum Color {
 }
 
 impl Color {
-    fn rgb(self) -> (u8, u8, u8) {
+    pub(super) fn rgb(self) -> (u8, u8, u8) {
         match self {
             Color::Red => (0xff, 0, 0),
             Color::Green => (0, 0xff, 0),
@@ -58,7 +58,10 @@ impl Color {
     }
 }
 
-fn display_style_from_state(state: DisplayState, colorblind_mode: bool) -> (Color, LinePattern) {
+pub(super) fn display_style_from_state(
+    state: DisplayState,
+    colorblind_mode: bool,
+) -> (Color, LinePattern) {
     match state {
         DisplayState::Paused => (Color::White, LinePattern::Solid),
         DisplayState::Recording => {
@@ -196,6 +199,8 @@ pub fn update_ui(
     }
 
     let colorblind_mode = config.colorblind_mode;
+    let info_rx = (display_level == UiLevel::InfoScreen)
+        .then(|| info_screen::run_status_poller(task_tracker, config, shutdown_token.clone()).1);
     let mut display_style = display_style_from_state(DisplayState::Recording, colorblind_mode);
     // Track the latest state so the status bar height can scale with severity.
     let mut current_state = DisplayState::Recording;
@@ -232,6 +237,15 @@ pub fn update_ui(
                 }
                 Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {}
                 Err(e) => error!("error receiving framebuffer update message: {e}"),
+            }
+
+            if let Some(info_rx) = &info_rx {
+                let status = *info_rx.borrow();
+                let frame =
+                    info_screen::render(fb.dimensions(), current_state, colorblind_mode, &status);
+                fb.write_buffer(frame).await;
+                tokio::time::sleep(Duration::from_millis(REFRESH_RATE)).await;
+                continue;
             }
 
             let mut status_bar_height = 2;

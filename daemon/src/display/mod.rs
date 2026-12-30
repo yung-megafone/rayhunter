@@ -2,6 +2,7 @@ use rayhunter::analysis::analyzer::EventType;
 use serde::{Deserialize, Serialize};
 
 mod generic_framebuffer;
+mod info_screen;
 
 pub mod headless;
 pub mod orbic;

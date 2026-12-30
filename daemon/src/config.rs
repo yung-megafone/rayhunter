@@ -25,6 +25,8 @@ pub enum UiLevel {
     Demo = 2,
     EffLogo = 3,
     HighVisibility = 4,
+    /// Full-screen battery and connection status
+    InfoScreen = 5,
     TransFlag = 128,
 }
 
@@ -72,6 +74,9 @@ pub struct Config {
     pub ui_level: UiLevel,
     /// Colorblind mode
     pub colorblind_mode: bool,
+    /// File holding a 0-100 battery percentage, shown on the info screen instead of the
+    /// device's built-in battery reading
+    pub battery_level_path: Option<String>,
     /// Key input mode
     pub key_input_mode: KeyInputMode,
     /// ntfy.sh URL
@@ -152,6 +157,7 @@ impl Default for Config {
             device: Device::Orbic,
             ui_level: UiLevel::Subtle,
             colorblind_mode: false,
+            battery_level_path: None,
             key_input_mode: KeyInputMode::Disabled,
             analyzers: AnalyzerConfig::default(),
             ntfy_url: None,
