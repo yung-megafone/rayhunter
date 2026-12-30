@@ -10,6 +10,7 @@ pub mod http_client;
 pub mod key_input;
 pub mod notifications;
 pub mod pcap;
+pub mod purge;
 pub mod qmdl_store;
 pub mod radio_activity;
 pub mod server;

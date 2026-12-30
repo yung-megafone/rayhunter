@@ -10,6 +10,7 @@ mod http_client;
 mod key_input;
 mod notifications;
 mod pcap;
+mod purge;
 mod qmdl_store;
 mod radio_activity;
 mod server;
@@ -211,7 +212,7 @@ async fn run_with_config(
     println!("R A Y H U N T E R 🐳");
 
     let store = init_qmdl_store(&config).await?;
-    let analysis_status = AnalysisStatus::new(&store);
+    let analysis_status_lock = Arc::new(RwLock::new(AnalysisStatus::new(&store)));
     let qmdl_store_lock = Arc::new(RwLock::new(store));
     let (diag_tx, diag_rx) = mpsc::channel::<DiagDeviceCtrlMessage>(1);
     let (ui_update_tx, ui_update_rx) = mpsc::channel::<display::DisplayState>(1);
@@ -244,6 +245,8 @@ async fn run_with_config(
             notification_service.new_handler(),
             config.min_space_to_start_recording_mb,
             config.min_space_to_continue_recording_mb,
+            config.purge_recordings_below_mb,
+            analysis_status_lock.clone(),
             config.gps_mode,
             gps_fixed_coords,
         );
@@ -278,7 +281,6 @@ async fn run_with_config(
         }
     }
 
-    let analysis_status_lock = Arc::new(RwLock::new(analysis_status));
     run_analysis_thread(
         &task_tracker,
         analysis_rx,

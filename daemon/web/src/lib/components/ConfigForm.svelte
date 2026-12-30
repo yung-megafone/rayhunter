@@ -372,6 +372,20 @@
                             class="form-control w-full"
                         />
                     </FormField>
+
+                    <FormField
+                        id="purge_recordings_below_mb"
+                        label="Delete Old Recordings Below (MB)"
+                        help="When less than this amount of disk space is free, the oldest recordings are deleted. The current recording and recordings with warnings are always kept. 0 disables this"
+                    >
+                        <input
+                            id="purge_recordings_below_mb"
+                            type="number"
+                            min="0"
+                            bind:value={config.purge_recordings_below_mb}
+                            class="form-control w-full"
+                        />
+                    </FormField>
                 </div>
 
                 <div class="border-t border-gray-200 dark:border-gray-700 pt-4 mt-6 space-y-3">

@@ -28,10 +28,11 @@ use rayhunter::diag::{DataType, Message, MessagesContainer};
 use rayhunter::diag_device::DiagDevice;
 use rayhunter::qmdl::QmdlWriter;
 
-use crate::analysis::{AnalysisCtrlMessage, AnalysisWriter};
+use crate::analysis::{AnalysisCtrlMessage, AnalysisStatus, AnalysisWriter};
 use crate::config::GpsMode;
 use crate::display;
 use crate::notifications::{Notification, NotificationType};
+use crate::purge::purge_if_low;
 use crate::qmdl_store::{FileKind, RecordingStore, RecordingStoreError};
 use crate::server::ServerState;
 use crate::stats::DiskStats;
@@ -65,6 +66,8 @@ pub struct DiagTask {
     notification_channel: tokio::sync::mpsc::Sender<Notification>,
     min_space_to_start_mb: u64,
     min_space_to_continue_mb: u64,
+    purge_below_mb: u64,
+    analysis_status_lock: Arc<RwLock<AnalysisStatus>>,
     gps_mode: GpsMode,
     gps_fixed_coords: Option<(f64, f64)>,
     state: DiagState,
@@ -118,6 +121,8 @@ impl DiagTask {
         notification_channel: tokio::sync::mpsc::Sender<Notification>,
         min_space_to_start_mb: u64,
         min_space_to_continue_mb: u64,
+        purge_below_mb: u64,
+        analysis_status_lock: Arc<RwLock<AnalysisStatus>>,
         gps_mode: GpsMode,
         gps_fixed_coords: Option<(f64, f64)>,
     ) -> Self {
@@ -129,6 +134,8 @@ impl DiagTask {
             notification_channel,
             min_space_to_start_mb,
             min_space_to_continue_mb,
+            purge_below_mb,
+            analysis_status_lock,
             gps_mode,
             gps_fixed_coords,
             state: DiagState::Stopped,
@@ -145,6 +152,7 @@ impl DiagTask {
         self.bytes_since_space_check = 0;
         self.low_space_warned = false;
 
+        purge_if_low(qmdl_store, &self.analysis_status_lock, self.purge_below_mb).await;
         match check_disk_space(
             &qmdl_store.path,
             self.min_space_to_start_mb,
@@ -349,6 +357,7 @@ impl DiagTask {
         {
             if self.bytes_since_space_check >= DISK_CHECK_BYTES_INTERVAL {
                 self.bytes_since_space_check = 0;
+                purge_if_low(qmdl_store, &self.analysis_status_lock, self.purge_below_mb).await;
                 match check_disk_space(
                     &qmdl_store.path,
                     self.min_space_to_start_mb,
@@ -474,6 +483,8 @@ pub fn run_diag_read_thread(
     notification_channel: tokio::sync::mpsc::Sender<Notification>,
     min_space_to_start_mb: u64,
     min_space_to_continue_mb: u64,
+    purge_below_mb: u64,
+    analysis_status_lock: Arc<RwLock<AnalysisStatus>>,
     gps_mode: GpsMode,
     gps_fixed_coords: Option<(f64, f64)>,
 ) {
@@ -493,6 +504,8 @@ pub fn run_diag_read_thread(
             notification_channel,
             min_space_to_start_mb,
             min_space_to_continue_mb,
+            purge_below_mb,
+            analysis_status_lock,
             gps_mode,
             gps_fixed_coords,
         );

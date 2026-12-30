@@ -51,6 +51,9 @@ clock_sync_mode = 2
 min_space_to_start_recording_mb = 1
 # Minimum free space (MB) to continue recording (stops if below this)
 min_space_to_continue_recording_mb = 1
+# When less than this much space (MB) is free, delete the oldest recordings. Never deletes the
+# current recording or ones with warnings. 0 = never delete recordings.
+purge_recordings_below_mb = 0
 
 # WiFi Client Mode
 # Toggle wifi_enabled to connect the device to an existing WiFi network.

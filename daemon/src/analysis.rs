@@ -119,6 +119,11 @@ impl AnalysisStatus {
             finished: existing_recordings,
         }
     }
+
+    /// Names of recordings whose analysis is queued or in progress.
+    pub fn unfinished(&self) -> Vec<String> {
+        self.queued.iter().chain(&self.running).cloned().collect()
+    }
 }
 
 pub enum AnalysisCtrlMessage {
