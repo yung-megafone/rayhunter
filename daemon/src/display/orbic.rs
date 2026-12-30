@@ -1,7 +1,8 @@
-use crate::config;
-use crate::display::DisplayState;
+use crate::config::{self, UiLevel};
 use crate::display::generic_framebuffer::{self, Dimensions, GenericFramebuffer};
+use crate::display::{DisplayState, orbic_info_screen};
 use async_trait::async_trait;
+use rayhunter::Device;
 
 use tokio::sync::mpsc::Receiver;
 use tokio_util::sync::CancellationToken;
@@ -41,6 +42,17 @@ pub fn update_ui(
     shutdown_token: CancellationToken,
     ui_update_rx: Receiver<DisplayState>,
 ) {
+    // The Moxee shares this framebuffer, but its screen controls haven't been checked.
+    if config.ui_level == UiLevel::InfoScreen && matches!(config.device, Device::Orbic) {
+        orbic_info_screen::update_ui(
+            task_tracker,
+            config,
+            Framebuffer,
+            shutdown_token,
+            ui_update_rx,
+        );
+        return;
+    }
     generic_framebuffer::update_ui(
         task_tracker,
         config,
