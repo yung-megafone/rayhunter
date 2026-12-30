@@ -144,8 +144,21 @@ pub trait GenericFramebuffer: Send + 'static {
     }
 
     async fn draw_patterned_line(&mut self, color: Color, height: u32, pattern: LinePattern) {
+        self.draw_status_bar(color, height, pattern, height).await
+    }
+
+    /// Draw a patterned bar at the top of the screen, blacking out any rows below it that a
+    /// taller, previously drawn bar of `previous_height` would otherwise leave behind.
+    async fn draw_status_bar(
+        &mut self,
+        color: Color,
+        height: u32,
+        pattern: LinePattern,
+        previous_height: u32,
+    ) {
         let width = self.dimensions().width;
-        let mut buffer = Vec::with_capacity((height * width).try_into().unwrap());
+        let total_height = height.max(previous_height);
+        let mut buffer = Vec::with_capacity((total_height * width).try_into().unwrap());
 
         for _row in 0..height {
             for col in 0..width {
@@ -162,6 +175,7 @@ pub trait GenericFramebuffer: Send + 'static {
                 }
             }
         }
+        buffer.resize((total_height * width).try_into().unwrap(), (0, 0, 0));
 
         self.write_buffer(buffer).await
     }
@@ -185,6 +199,8 @@ pub fn update_ui(
     let mut display_style = display_style_from_state(DisplayState::Recording, colorblind_mode);
     // Track the latest state so the status bar height can scale with severity.
     let mut current_state = DisplayState::Recording;
+    // Track the last drawn height so that a shrinking bar can be cleaned up.
+    let mut previous_bar_height = 0;
 
     task_tracker.spawn(async move {
         // this feels wrong, is there a more rusty way to do this?
@@ -253,9 +269,77 @@ pub fn update_ui(
                 }
             };
             let (color, pattern) = display_style;
-            fb.draw_patterned_line(color, status_bar_height, pattern)
+            fb.draw_status_bar(color, status_bar_height, pattern, previous_bar_height)
                 .await;
+            previous_bar_height = status_bar_height;
             tokio::time::sleep(Duration::from_millis(REFRESH_RATE)).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WIDTH: u32 = 8;
+    const HEIGHT: u32 = 16;
+    const STOCK_UI: (u8, u8, u8) = (1, 2, 3);
+    const BLACK: (u8, u8, u8) = (0, 0, 0);
+
+    /// Like the real framebuffers, only overwrites as many rows as it's given.
+    struct MockFramebuffer {
+        screen: Vec<(u8, u8, u8)>,
+    }
+
+    impl MockFramebuffer {
+        fn new() -> Self {
+            Self {
+                screen: vec![STOCK_UI; (WIDTH * HEIGHT) as usize],
+            }
+        }
+
+        fn assert_rows(&self, rows: std::ops::Range<u32>, expected: (u8, u8, u8)) {
+            for row in rows {
+                let start = (row * WIDTH) as usize;
+                let pixels = &self.screen[start..start + WIDTH as usize];
+                assert!(pixels.iter().all(|px| *px == expected), "row {row}");
+            }
+        }
+    }
+
+    #[async_trait]
+    impl GenericFramebuffer for MockFramebuffer {
+        fn dimensions(&self) -> Dimensions {
+            Dimensions {
+                height: HEIGHT,
+                width: WIDTH,
+            }
+        }
+
+        async fn write_buffer(&mut self, buffer: Vec<(u8, u8, u8)>) {
+            self.screen[..buffer.len()].copy_from_slice(&buffer);
+        }
+    }
+
+    #[tokio::test]
+    async fn shrinking_status_bar_clears_leftover_rows() {
+        let mut fb = MockFramebuffer::new();
+        fb.draw_status_bar(Color::Red, HEIGHT, LinePattern::Solid, 2)
+            .await;
+        fb.assert_rows(0..HEIGHT, Color::Red.rgb());
+
+        fb.draw_status_bar(Color::Green, 2, LinePattern::Solid, HEIGHT)
+            .await;
+        fb.assert_rows(0..2, Color::Green.rgb());
+        fb.assert_rows(2..HEIGHT, BLACK);
+    }
+
+    #[tokio::test]
+    async fn unchanged_status_bar_leaves_stock_ui_alone() {
+        let mut fb = MockFramebuffer::new();
+        fb.draw_status_bar(Color::Green, 2, LinePattern::Solid, 2)
+            .await;
+        fb.assert_rows(0..2, Color::Green.rgb());
+        fb.assert_rows(2..HEIGHT, STOCK_UI);
+    }
 }
